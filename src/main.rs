@@ -234,8 +234,10 @@ async fn run_update(
         }
     }
 
-    let version_details = match docker::running_versions(&compose_path).await {
+    let (version_details, updated_containers) = match docker::running_versions(&compose_path).await
+    {
         Ok(updated_versions) => {
+            let mut containers = BTreeMap::new();
             let changes: Vec<String> = updated_versions
                 .iter()
                 .filter_map(|(service, new_version)| {
@@ -243,6 +245,13 @@ async fn run_update(
                     if old_version == Some(new_version) {
                         None
                     } else {
+                        containers.insert(
+                            service.clone(),
+                            serde_json::json!({
+                                "old": old_version,
+                                "new": new_version,
+                            }),
+                        );
                         Some(format!(
                             "{service}: {} -> {new_version}",
                             old_version.map_or("(previous version unavailable)", String::as_str)
@@ -251,13 +260,20 @@ async fn run_update(
                 })
                 .collect();
 
-            if changes.is_empty() {
+            let details = if changes.is_empty() {
                 "No container image version changes were detected.".to_owned()
             } else {
                 format!("Updated container image versions:\n{}", changes.join("\n"))
-            }
+            };
+            (details, containers)
         }
-        Err(error) => format!("Could not inspect updated container versions: {error}"),
+        Err(error) => {
+            eprintln!("Could not inspect updated container versions: {error}");
+            (
+                "Could not inspect updated container versions.".to_owned(),
+                BTreeMap::new(),
+            )
+        }
     };
     queue_email(
         args,
@@ -269,7 +285,8 @@ async fn run_update(
         ),
     );
 
-    println!("Compose update completed successfully.");
+    let update_summary = serde_json::json!({ "containers": updated_containers });
+    println!("{}", serde_json::to_string(&update_summary).unwrap());
     Ok(())
 }
 
